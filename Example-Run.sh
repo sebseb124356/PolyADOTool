@@ -22,6 +22,7 @@
 #       ./Example-Run.sh                    # interactive menu
 #       ./Example-Run.sh -r 1234 -f         # delete run 1234 directly
 #       ./Example-Run.sh -l                 # export all runs to CSV
+#       ./Example-Run.sh -s 87 -n 81 -f     # move suite 87 under suite 81
 #
 #     The PAT needs the "Test (read & write)" scope:
 #     https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate

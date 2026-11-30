@@ -12,6 +12,11 @@
           run and its results are gone (404).
       [2] List test runs    - fetches all test runs (paged) and saves them
           as a timestamped CSV in the current directory (or to -OutputPath).
+      [3] Update a test suite's parent - asks for the suite ID, resolves the
+          test plan that contains it (unless -PlanId is given), shows the
+          suite and its current parent, asks for the new parent suite ID,
+          asks for confirmation, then PATCHes the suite (Test Suites - Update)
+          and shows the new parent from the API response.
       [Q] Quit.
 
     Authentication uses a Personal Access Token (PAT) read from the
@@ -31,13 +36,22 @@
     # Non-interactive: export run list
     .\Ado-TestRunTool.ps1 -Organization myorg -Project myproject -ListRuns
 
+    # Non-interactive: move test suite 87 under suite 81
+    .\Ado-TestRunTool.ps1 -Organization myorg -Project myproject -SuiteId 87 -NewParentId 81 -Force
+
 .NOTES
     Based on:
       - Test Runs - Delete:       DELETE https://dev.azure.com/{org}/{project}/_apis/test/runs/{runId}?api-version=7.1
       - Test Runs - List:         GET    https://dev.azure.com/{org}/{project}/_apis/test/runs?api-version=7.1
       - Test Runs - List results: GET    https://dev.azure.com/{org}/{project}/_apis/test/runs/{runId}/results?api-version=7.1
+      - Test Plans - List:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/plans?api-version=7.1
+      - Test Suites - Get:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
+      - Test Suites - Update:     PATCH  https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
     Run deletion removes the results server-side; there is no modern
     per-result delete API, hence the delete-run-then-verify approach.
+    Updating a suite's parent sends {"name": null, "parentSuite": {"id": <newParentId>}}
+    to the Test Suites - Update endpoint; the plan ID in the URL is auto-detected
+    from the suite ID unless -PlanId is given.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
@@ -52,6 +66,16 @@ param(
 
     # Non-interactive: export run list (skips the menu)
     [switch]$ListRuns,
+
+    # Non-interactive: update this test suite's parent (skips the menu).
+    # The plan is auto-detected from the suite ID unless -PlanId is given.
+    [int]$SuiteId,
+
+    # New parent suite ID for -SuiteId (prompted interactively if omitted)
+    [int]$NewParentId,
+
+    # Optional: test plan ID containing the suite (skips plan auto-detection)
+    [int]$PlanId,
 
     # Where to save the run list export (default: current directory)
     [string]$OutputPath,
@@ -71,13 +95,17 @@ if (-not $pat) {
 }
 
 $ProjectUri = "https://dev.azure.com/$Organization/$Project/_apis/test"
+$PlanUri    = "https://dev.azure.com/$Organization/$Project/_apis/testplan"
 $headers = @{
     Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$pat"))
 }
 
 function Invoke-AdoRest {
-    param([string]$Method, [string]$Uri)
+    param([string]$Method, [string]$Uri, [string]$Body)
     try {
+        if ($Body) {
+            return Invoke-RestMethod -Method $Method -Uri $Uri -Headers $headers -ContentType 'application/json' -Body $Body
+        }
         return Invoke-RestMethod -Method $Method -Uri $Uri -Headers $headers
     }
     catch {
@@ -167,6 +195,94 @@ function Remove-TestRun {
 }
 
 # ============================================================================
+# Action: update a test suite's parent (move it under another suite)
+# ============================================================================
+function Update-TestSuiteParent {
+    param([int]$TargetSuiteId, [int]$TargetParentId = 0, [int]$TargetPlanId = 0)
+
+    try {
+        # --- 1. Resolve the plan that contains the suite (unless -PlanId given) --
+        $planId = $TargetPlanId
+        $suite = $null
+        if ($planId -gt 0) {
+            $suite = Invoke-AdoRest -Method Get -Uri "$PlanUri/plans/$planId/suites/$TargetSuiteId`?api-version=$ApiVersion"
+        }
+        else {
+            $plans = Invoke-AdoRest -Method Get -Uri "$PlanUri/plans`?api-version=$ApiVersion"
+            foreach ($plan in $plans.value) {
+                try {
+                    $suite = Invoke-AdoRest -Method Get -Uri "$PlanUri/plans/$($plan.id)/suites/$TargetSuiteId`?api-version=$ApiVersion"
+                    $planId = $plan.id
+                    break
+                }
+                catch {
+                    $t = $_.TargetObject
+                    if ($t -and $t.PSObject.Properties['StatusCode'] -and [int]$t.StatusCode -eq 404) { continue }
+                    throw
+                }
+            }
+        }
+        if (-not $suite) {
+            throw "Suite #$TargetSuiteId not found (404) in any test plan of $Organization/$Project. Pass -PlanId to search a specific plan."
+        }
+
+        Write-Host ""
+        Write-Host "Suite:          #$($suite.id) '$($suite.name)' (plan #$($suite.plan.id) '$($suite.plan.name)')"
+        if ($suite.parentSuite) {
+            Write-Host "Current parent: #$($suite.parentSuite.id) '$($suite.parentSuite.name)'"
+        }
+        else {
+            Write-Host "Current parent: none (root suite)"
+        }
+
+        # --- 2. Ask for the new parent suite ID (if not passed) ------------------
+        if ($TargetParentId -le 0) {
+            $input = (Read-Host "Enter the new parent suite ID").Trim()
+            if (-not [int]::TryParse($input, [ref]$TargetParentId)) {
+                Write-Host "'$input' is not a valid suite ID." -ForegroundColor Red
+                return
+            }
+        }
+        if ($TargetParentId -eq $TargetSuiteId) {
+            throw "Suite #$TargetSuiteId cannot be its own parent."
+        }
+
+        # --- 3. Confirm and PATCH the suite --------------------------------------
+        $target = "test suite #$TargetSuiteId '$($suite.name)': parent -> #$TargetParentId"
+        if ($Force -or $PSCmdlet.ShouldProcess($target, 'Update parent of')) {
+            $body = [pscustomobject]@{
+                name        = $null
+                parentSuite = [pscustomobject]@{ id = $TargetParentId }
+            } | ConvertTo-Json
+            $updated = Invoke-AdoRest -Method Patch -Uri "$PlanUri/plans/$planId/suites/$TargetSuiteId`?api-version=$ApiVersion" -Body $body
+            Write-Host "Parent updated." -ForegroundColor Green
+            if ($updated.parentSuite) {
+                Write-Host "Suite #$($updated.id) '$($updated.name)' now has parent #$($updated.parentSuite.id) '$($updated.parentSuite.name)'." -ForegroundColor Green
+            }
+            else {
+                Write-Host "Suite #$($updated.id) '$($updated.name)' now has no parent (root suite)." -ForegroundColor Green
+            }
+        }
+        else {
+            if ($WhatIfPreference) { Write-Host "WhatIf: nothing was changed." }
+            else { Write-Host "Cancelled. Nothing was changed." -ForegroundColor Yellow }
+        }
+    }
+    catch {
+        $t = $_.TargetObject
+        if ($t -and $t.PSObject.Properties['StatusCode']) {
+            $code = [int]$t.StatusCode
+            if ($code -eq 404) { Write-Error "Suite #$TargetSuiteId not found (404) in $Organization/$Project." }
+            elseif ($code -eq 401) { Write-Error "Unauthorized (401). Check the PAT and its Test (read & write) scope." }
+            elseif ($code -eq 403) { Write-Error "Forbidden (403). The PAT lacks access: check the Test (read & write) scope and your permissions on $Organization/$Project." }
+            elseif ($code -eq 0) { Write-Error "No HTTP response from Azure DevOps (connectivity/DNS/TLS). $($t.Message)" }
+            else { Write-Error "Azure DevOps returned HTTP $code. $($t.Message)" }
+        }
+        else { Write-Error $_ }
+    }
+}
+
+# ============================================================================
 # Action: list all test runs and save them to a CSV file
 # ============================================================================
 function Export-TestRuns {
@@ -222,6 +338,10 @@ if ($ListRuns) {
     Export-TestRuns
     return
 }
+if ($SuiteId -gt 0) {
+    Update-TestSuiteParent -TargetSuiteId $SuiteId -TargetParentId $NewParentId -TargetPlanId $PlanId
+    return
+}
 
 # ============================================================================
 # Interactive menu
@@ -235,6 +355,7 @@ Write-Host "=========================================="
     Write-Host ""
     Write-Host "  [1] Delete a test run (incl. linked outcomes)"
     Write-Host "  [2] List all test runs and save to file"
+    Write-Host "  [3] Update a test suite's parent (move under another suite)"
     Write-Host "  [Q] Quit"
     $choice = (Read-Host "Choose an action").Trim()
 
@@ -249,6 +370,15 @@ Write-Host "=========================================="
             Remove-TestRun -TargetRunId $targetId
         }
         '2' { Export-TestRuns }
+        '3' {
+            $input = (Read-Host "Enter the test suite ID").Trim()
+            $targetId = 0
+            if (-not [int]::TryParse($input, [ref]$targetId)) {
+                Write-Host "'$input' is not a valid suite ID." -ForegroundColor Red
+                continue
+            }
+            Update-TestSuiteParent -TargetSuiteId $targetId -TargetPlanId $PlanId
+        }
         'Q' { break menu }
         default { Write-Host "Invalid choice." -ForegroundColor Red }
     }

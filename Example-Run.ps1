@@ -21,6 +21,7 @@
       .\Example-Run.ps1                      # interactive menu
       .\Example-Run.ps1 -RunId 1234 -Force   # delete run 1234 directly
       .\Example-Run.ps1 -ListRuns            # export all runs to CSV
+      .\Example-Run.ps1 -SuiteId 87 -NewParentId 81 -Force   # move suite 87 under suite 81
 
     The PAT needs the "Test (read & write)" scope:
     https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate
