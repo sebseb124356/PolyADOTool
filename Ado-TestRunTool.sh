@@ -14,6 +14,11 @@
 #           run and its results are gone (404).
 #       [2] List test runs     - fetches all test runs (paged) and saves them
 #           as a timestamped CSV in the current directory (or to -O).
+#       [3] Update a test suite's parent - asks for the suite ID, resolves the
+#           test plan that contains it (unless -P is given), shows the suite
+#           and its current parent, asks for the new parent suite ID, asks for
+#           confirmation, then PATCHes the suite (Test Suites - Update) and
+#           shows the new parent from the API response.
 #       [Q] Quit.
 #
 #     Authentication uses a Personal Access Token (PAT) read from the
@@ -33,13 +38,22 @@
 #     # Non-interactive: export run list
 #     ./Ado-TestRunTool.sh -o myorg -p myproject -l
 #
+#     # Non-interactive: move test suite 87 under suite 81
+#     ./Ado-TestRunTool.sh -o myorg -p myproject -s 87 -n 81 -f
+#
 # NOTES
 #     Requires bash, curl and jq. Based on:
 #       - Test Runs - Delete:       DELETE https://dev.azure.com/{org}/{project}/_apis/test/runs/{runId}?api-version=7.1
 #       - Test Runs - List:         GET    https://dev.azure.com/{org}/{project}/_apis/test/runs?api-version=7.1
 #       - Test Runs - List results: GET    https://dev.azure.com/{org}/{project}/_apis/test/runs/{runId}/results?api-version=7.1
+#       - Test Plans - List:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/plans?api-version=7.1
+#       - Test Suites - Get:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
+#       - Test Suites - Update:     PATCH  https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
 #     Run deletion removes the results server-side; there is no modern
 #     per-result delete API, hence the delete-run-then-verify approach.
+#     Updating a suite's parent sends {"name": null, "parentSuite": {"id": <newParentId>}}
+#     to the Test Suites - Update endpoint; the plan ID in the URL is auto-detected
+#     from the suite ID unless -P/--plan-id is given.
 
 set -u
 
@@ -49,6 +63,9 @@ ORGANIZATION=''
 PROJECT=''
 RUN_ID=''
 LIST_RUNS=0
+SUITE_ID=''
+NEW_PARENT_ID=''
+PLAN_ID=''
 OUTPUT_PATH=''
 FORCE=0
 WHATIF=0
@@ -62,6 +79,9 @@ Options:
   -p, -Project,      --project <project>    Project name (required)
   -r, -RunId,        --run-id <id>          Delete this test run directly (non-interactive)
   -l, -ListRuns,     --list-runs            Export all test runs to CSV (non-interactive)
+  -s, -SuiteId,      --suite-id <id>        Update this test suite's parent directly (non-interactive)
+  -n, -NewParentId,  --new-parent-id <id>   New parent suite ID for -s (prompted if omitted)
+  -P, -PlanId,       --plan-id <id>         Test plan containing the suite (default: auto-detect from suite ID)
   -O, -OutputPath,   --output-path <file>   CSV output file (default: ./testruns-<timestamp>.csv)
   -f, -Force,        --force                Skip the confirmation prompt before deleting
   -w, -WhatIf,       --whatif               Show what would be deleted, without deleting
@@ -113,6 +133,18 @@ while [[ $# -gt 0 ]]; do
             RUN_ID="${1#*=}"; shift ;;
         -l|-ListRuns|-listruns|--list-runs)
             LIST_RUNS=1; shift ;;
+        -s|-SuiteId|-suiteid|--suite-id)
+            need_value "$1" "${2:-}"; SUITE_ID="$2"; shift 2 ;;
+        --suite-id=*)
+            SUITE_ID="${1#*=}"; shift ;;
+        -n|-NewParentId|-newparentid|--new-parent-id)
+            need_value "$1" "${2:-}"; NEW_PARENT_ID="$2"; shift 2 ;;
+        --new-parent-id=*)
+            NEW_PARENT_ID="${1#*=}"; shift ;;
+        -P|-PlanId|-planid|--plan-id)
+            need_value "$1" "${2:-}"; PLAN_ID="$2"; shift 2 ;;
+        --plan-id=*)
+            PLAN_ID="${1#*=}"; shift ;;
         -O|-OutputPath|-outputpath|--output-path)
             need_value "$1" "${2:-}"; OUTPUT_PATH="$2"; shift 2 ;;
         --output-path=*)
@@ -141,6 +173,15 @@ fi
 if [[ -n "$RUN_ID" && ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
     die "'$RUN_ID' is not a valid run ID."
 fi
+if [[ -n "$SUITE_ID" && ! "$SUITE_ID" =~ ^[0-9]+$ ]]; then
+    die "'$SUITE_ID' is not a valid suite ID."
+fi
+if [[ -n "$NEW_PARENT_ID" && ! "$NEW_PARENT_ID" =~ ^[0-9]+$ ]]; then
+    die "'$NEW_PARENT_ID' is not a valid suite ID."
+fi
+if [[ -n "$PLAN_ID" && ! "$PLAN_ID" =~ ^[0-9]+$ ]]; then
+    die "'$PLAN_ID' is not a valid plan ID."
+fi
 
 for dep in curl jq; do
     command -v "$dep" >/dev/null 2>&1 || die "'$dep' is required but not installed."
@@ -153,6 +194,7 @@ fi
 
 AUTH_HEADER=$(printf ':%s' "$PAT" | base64 | tr -d '\n')
 BASE_URI="https://dev.azure.com/${ORGANIZATION}/${PROJECT}/_apis/test"
+PLAN_URI="https://dev.azure.com/${ORGANIZATION}/${PROJECT}/_apis/testplan"
 
 BODY_FILE=$(mktemp)
 ERR_FILE=$(mktemp)
@@ -161,14 +203,24 @@ trap 'rm -f "$BODY_FILE" "$ERR_FILE"' EXIT
 HTTP_CODE=000
 CURL_ERROR=''
 
-# http_request <METHOD> <URI>  -> sets HTTP_CODE (000 on transport failure) and BODY_FILE
+# http_request <METHOD> <URI> [BODY_FILE]  -> sets HTTP_CODE (000 on transport failure) and BODY_FILE
 http_request() {
-    local method="$1" uri="$2" rc=0
-    HTTP_CODE=$(curl -sS --max-time 120 -o "$BODY_FILE" -w '%{http_code}' \
-        -X "$method" \
-        -H "Authorization: Basic ${AUTH_HEADER}" \
-        -H 'Accept: application/json' \
-        "$uri" 2>"$ERR_FILE") || rc=1
+    local method="$1" uri="$2" body_file="${3:-}" rc=0
+    if [[ -n "$body_file" ]]; then
+        HTTP_CODE=$(curl -sS --max-time 120 -o "$BODY_FILE" -w '%{http_code}' \
+            -X "$method" \
+            -H "Authorization: Basic ${AUTH_HEADER}" \
+            -H 'Accept: application/json' \
+            -H 'Content-Type: application/json' \
+            --data-binary "@${body_file}" \
+            "$uri" 2>"$ERR_FILE") || rc=1
+    else
+        HTTP_CODE=$(curl -sS --max-time 120 -o "$BODY_FILE" -w '%{http_code}' \
+            -X "$method" \
+            -H "Authorization: Basic ${AUTH_HEADER}" \
+            -H 'Accept: application/json' \
+            "$uri" 2>"$ERR_FILE") || rc=1
+    fi
     if [[ $rc -ne 0 ]]; then
         HTTP_CODE=000
         CURL_ERROR=$(tr '\n' ' ' < "$ERR_FILE")
@@ -193,10 +245,10 @@ api_error_message() {
     esac
 }
 
-# confirm <target> -> 0 if the user answers yes
+# confirm <verb> <target> -> 0 if the user answers yes
 confirm() {
-    local ans
-    read -rp "Are you sure you want to perform this action? Deleting $1. [y/N] " ans || return 1
+    local verb="$1" target="$2" ans
+    read -rp "Are you sure you want to perform this action? ${verb} ${target}. [y/N] " ans || return 1
     case "$ans" in
         [Yy]|[Yy][Ee][Ss]) return 0 ;;
         *) return 1 ;;
@@ -261,7 +313,7 @@ delete_run() {
     if [[ "$WHATIF" -eq 1 ]]; then
         echo "What if: Performing the operation \"Delete\" on target \"${target}\"."
         cecho "$YELLOW" "WhatIf: nothing was deleted."
-    elif [[ "$FORCE" -eq 1 ]] || confirm "$target"; then
+    elif [[ "$FORCE" -eq 1 ]] || confirm "Deleting" "$target"; then
         http_request DELETE "${run_uri}?api-version=${API_VERSION}"
         if is_2xx; then
             cecho "$GREEN" "Delete request sent."
@@ -287,6 +339,91 @@ delete_run() {
         cecho "$YELLOW" "Cancelled. Nothing was deleted."
     fi
     rm -f "$outcomes_file"
+}
+
+# ============================================================================
+# Action: update a test suite's parent (move it under another suite)
+# ============================================================================
+update_suite_parent() {
+    local suite_id="$1" new_parent_id="$2" plan_id="${3:-}"
+
+    # --- 1. Resolve the plan that contains the suite (unless -P given) --------
+    local suite_uri='' name plan_name parent_id parent_name pid
+    if [[ -n "$plan_id" ]]; then
+        suite_uri="${PLAN_URI}/plans/${plan_id}/suites/${suite_id}"
+        http_request GET "${suite_uri}?api-version=${API_VERSION}"
+        is_2xx || die "$(api_error_message "Suite #${suite_id}")"
+    else
+        http_request GET "${PLAN_URI}/plans?api-version=${API_VERSION}"
+        is_2xx || die "Azure DevOps returned HTTP ${HTTP_CODE} while listing test plans. $(tr '\n' ' ' < "$BODY_FILE")"
+        while read -r pid; do
+            [[ -z "$pid" ]] && continue
+            http_request GET "${PLAN_URI}/plans/${pid}/suites/${suite_id}?api-version=${API_VERSION}"
+            if [[ "$HTTP_CODE" -eq 404 ]]; then
+                continue
+            fi
+            is_2xx || die "$(api_error_message "Suite #${suite_id}")"
+            plan_id="$pid"
+            suite_uri="${PLAN_URI}/plans/${pid}/suites/${suite_id}"
+            break
+        done < <(jq -r '(.value // [])[] | .id' "$BODY_FILE")
+        if [[ -z "$suite_uri" ]]; then
+            die "Suite #${suite_id} not found (404) in any test plan of ${ORGANIZATION}/${PROJECT}. Pass -P/--plan-id to search a specific plan."
+        fi
+    fi
+
+    name=$(jq -r '.name // ""' "$BODY_FILE")
+    plan_name=$(jq -r '.plan.name // ""' "$BODY_FILE")
+    if [[ -z "$plan_id" ]]; then
+        plan_id=$(jq -r '.plan.id // empty' "$BODY_FILE")
+    fi
+    parent_id=$(jq -r '.parentSuite.id // "none"' "$BODY_FILE")
+    parent_name=$(jq -r '.parentSuite.name // ""' "$BODY_FILE")
+    echo ""
+    echo "Suite:          #${suite_id} '${name}' (plan #${plan_id} '${plan_name}')"
+    if [[ "$parent_id" != "none" ]]; then
+        echo "Current parent: #${parent_id} '${parent_name}'"
+    else
+        echo "Current parent: none (root suite)"
+    fi
+
+    # --- 2. Ask for the new parent suite ID (if not passed) -------------------
+    if [[ -z "$new_parent_id" ]]; then
+        read -rp "Enter the new parent suite ID: " new_parent_id || { echo ""; return 1; }
+        new_parent_id=$(trim "$new_parent_id")
+    fi
+    if ! [[ "$new_parent_id" =~ ^[0-9]+$ ]]; then
+        cecho "$RED" "'${new_parent_id}' is not a valid suite ID."
+        return 1
+    fi
+    if [[ "$new_parent_id" -eq "$suite_id" ]]; then
+        die "Suite #${suite_id} cannot be its own parent."
+    fi
+
+    # --- 3. Confirm and PATCH the suite ---------------------------------------
+    local target="test suite #${suite_id} '${name}': parent -> #${new_parent_id}"
+    if [[ "$WHATIF" -eq 1 ]]; then
+        echo "What if: Performing the operation \"Update parent of\" on target \"${target}\"."
+        cecho "$YELLOW" "WhatIf: nothing was changed."
+    elif [[ "$FORCE" -eq 1 ]] || confirm "Updating" "$target"; then
+        jq -n --argjson id "$new_parent_id" '{name: null, parentSuite: {id: $id}}' > "$BODY_FILE"
+        http_request PATCH "${suite_uri}?api-version=${API_VERSION}" "$BODY_FILE"
+        if is_2xx; then
+            cecho "$GREEN" "Parent updated."
+            local new_id new_name
+            new_id=$(jq -r '.parentSuite.id // "none"' "$BODY_FILE")
+            new_name=$(jq -r '.parentSuite.name // ""' "$BODY_FILE")
+            if [[ "$new_id" != "none" ]]; then
+                cecho "$GREEN" "Suite #${suite_id} '${name}' now has parent #${new_id} '${new_name}'."
+            else
+                cecho "$GREEN" "Suite #${suite_id} '${name}' now has no parent (root suite)."
+            fi
+        else
+            die "$(api_error_message "Update of suite #${suite_id} failed")"
+        fi
+    else
+        cecho "$YELLOW" "Cancelled. Nothing was changed."
+    fi
 }
 
 # ============================================================================
@@ -350,6 +487,10 @@ if [[ "$LIST_RUNS" -eq 1 ]]; then
     export_runs
     exit 0
 fi
+if [[ -n "$SUITE_ID" && "$SUITE_ID" -gt 0 ]]; then
+    update_suite_parent "$SUITE_ID" "$NEW_PARENT_ID" "$PLAN_ID"
+    exit 0
+fi
 
 # ============================================================================
 # Interactive menu
@@ -363,6 +504,7 @@ while true; do
     echo ""
     echo "  [1] Delete a test run (incl. linked outcomes)"
     echo "  [2] List all test runs and save to file"
+    echo "  [3] Update a test suite's parent (move under another suite)"
     echo "  [Q] Quit"
     read -rp "Choose an action: " choice || { echo ""; break; }
     case "$choice" in
@@ -377,6 +519,15 @@ while true; do
             ;;
         2)
             export_runs
+            ;;
+        3)
+            read -rp "Enter the test suite ID: " input || { echo ""; break; }
+            input=$(trim "$input")
+            if ! [[ "$input" =~ ^[0-9]+$ ]]; then
+                cecho "$RED" "'${input}' is not a valid suite ID."
+                continue
+            fi
+            update_suite_parent "$input" "" "$PLAN_ID"
             ;;
         [Qq])
             break
