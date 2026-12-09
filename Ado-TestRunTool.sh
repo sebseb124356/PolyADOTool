@@ -479,7 +479,7 @@ export_runs() {
             jq -cn --arg k "$id" '{key: $k, value: {displayName: "", uniqueName: ""}}' >> "$idmap_file"
             identity_lookup_failed=1
         fi
-    done < <(jq -r '.startedBy.id? // empty | tostring' "$runs_file" | sort -u)
+    done < <(jq -r '[(.startedBy.id? // empty), (.owner.id? // empty)] | .[] | tostring' "$runs_file" | sort -u)
     if [[ "$identity_lookup_failed" -eq 1 ]]; then
         cecho "$YELLOW" "Warning: some startedBy identities could not be resolved (last HTTP ${HTTP_CODE}); startedBy/startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
     fi
@@ -487,7 +487,7 @@ export_runs() {
     idmap_json=$(jq -s 'map({key: .key, value: .value}) | from_entries' "$idmap_file")
 
     {
-        printf '"id","name","state","outcome","planId","isAutomated","startedDate","completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl","startedBy","startedByUniqueName"\n'
+        printf '"id","name","state","outcome","planId","isAutomated","startedDate","completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl","startedBy","startedByUniqueName","owner","ownerUniqueName"\n'
         jq -r --argjson idmap "$idmap_json" '
             def v(x): if x == null then "" else (x | tostring) end;
             def b(x): if x == true then "True" elif x == false then "False" else "" end;
@@ -495,7 +495,9 @@ export_runs() {
               v(.startedDate), v(.completedDate), v(.createdDate),
               v(.totalTests), v(.passedTests), v(.failedTests), v(.webAccessUrl),
               v(.startedBy.displayName // $idmap[(.startedBy.id | tostring)].displayName // ""),
-              v(.startedBy.uniqueName // $idmap[(.startedBy.id | tostring)].uniqueName // "") ] | @csv
+              v(.startedBy.uniqueName // $idmap[(.startedBy.id | tostring)].uniqueName // ""),
+              v(.owner.displayName // $idmap[(.owner.id | tostring)].displayName // ""),
+              v(.owner.uniqueName // $idmap[(.owner.id | tostring)].uniqueName // "") ] | @csv
         ' "$runs_file"
     } > "$OUTPUT_PATH"
     rm -f "$idmap_file"

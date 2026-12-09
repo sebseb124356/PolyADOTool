@@ -42,7 +42,7 @@ SUITE_PATH = f'{PLANS_PATH}/20/suites/87'
 
 CSV_HEADER = ('"id","name","state","outcome","planId","isAutomated","startedDate",'
               '"completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl",'
-              '"startedBy","startedByUniqueName"')
+              '"startedBy","startedByUniqueName","owner","ownerUniqueName"')
 
 
 class ToolTestBase:

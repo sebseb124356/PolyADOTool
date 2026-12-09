@@ -20,7 +20,7 @@ Azure DevOps has no UI for deleting a test run, and deleted runs clutter reports
 ### 2. List and export test runs
 - Fetches **all** test runs in the project (paged, no 1000-item limit).
 - Saves them to a timestamped CSV in the current directory (override with `-OutputPath`).
-- CSV columns: id, name, state, outcome, plan, automation flag, dates, total/passed/failed counts, web URL, and who started the run (`startedBy` display name + `startedByUniqueName`). The runs list returns `startedBy` as a shallow identity, so missing names are resolved via the Identities API (`GET /_apis/identities?id=...`); that may need the additional **Identity (read)** PAT scope — without it the export still works but those columns stay empty.
+- CSV columns: id, name, state, outcome, plan, automation flag, dates, total/passed/failed counts, web URL, who started the run (`startedBy` + `startedByUniqueName`), and the run owner shown as "Owned by" in the UI (`owner` + `ownerUniqueName`). The runs list returns these identities shallow, so missing names are resolved via the Identities API (`GET /_apis/identities?id=...`); that may need the additional **Identity (read)** PAT scope — without it the export still works but those columns stay empty. Runs with no `startedBy`/`owner` recorded in the API (the field is `null`) get empty values.
 - Prints a short preview (10 most recent runs).
 
 ### 3. Update a test suite's parent (move a suite)
