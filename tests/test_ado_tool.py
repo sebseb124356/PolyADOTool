@@ -36,6 +36,7 @@ AUTH_HEADER = 'Basic ' + base64.b64encode((':' + PAT).encode('ascii')).decode('a
 
 RUNS_PATH = f'/{ORG}/{PROJ}/_apis/test/runs'
 BIG_RUNS_PATH = f'/{ORG}/{BIG_PROJ}/_apis/test/runs'
+IDENTITIES_PATH = f'/{ORG}/_apis/identities'
 PLANS_PATH = f'/{ORG}/{PROJ}/_apis/testplan/plans'
 SUITE_PATH = f'{PLANS_PATH}/20/suites/87'
 
@@ -111,9 +112,10 @@ class ToolTestBase:
             self.assertEqual(res.returncode, 0, res.stderr)
             reqs = self.reqs()
             self.assert_requests_wellformed(reqs)
-            self.assertEqual(self.seq(reqs), [('GET', RUNS_PATH)])
+            self.assertEqual(self.seq(reqs), [('GET', RUNS_PATH), ('GET', IDENTITIES_PATH)])
             self.assertEqual(reqs[0]['query'].get('$top'), ['1000'])
             self.assertEqual(reqs[0]['query'].get('$skip'), ['0'])
+            self.assertEqual(reqs[1]['query'].get('id'), ['mock-user-id'])
             lines = out_csv.read_text(encoding='utf-8-sig').splitlines()
             self.assertEqual(lines[0], CSV_HEADER)
             self.assertEqual(len(lines), 3)
@@ -128,9 +130,10 @@ class ToolTestBase:
             self.assertEqual(res.returncode, 0, res.stderr)
             reqs = self.reqs()
             self.assert_requests_wellformed(reqs)
-            self.assertEqual(self.seq(reqs), [('GET', BIG_RUNS_PATH), ('GET', BIG_RUNS_PATH)])
-            self.assertEqual([r['query'].get('$skip') for r in reqs], [['0'], ['1000']])
-            self.assertTrue(all(r['query'].get('$top') == ['1000'] for r in reqs))
+            self.assertEqual(self.seq(reqs), [('GET', BIG_RUNS_PATH), ('GET', BIG_RUNS_PATH), ('GET', IDENTITIES_PATH)])
+            runs_reqs = [r for r in reqs if r['path'] == BIG_RUNS_PATH]
+            self.assertEqual([r['query'].get('$skip') for r in runs_reqs], [['0'], ['1000']])
+            self.assertTrue(all(r['query'].get('$top') == ['1000'] for r in runs_reqs))
             lines = out_csv.read_text(encoding='utf-8-sig').splitlines()
             self.assertEqual(lines[0], CSV_HEADER)
             self.assertEqual(len(lines), 1 + 1003)
