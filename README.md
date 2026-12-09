@@ -73,6 +73,16 @@ $env:AZURE_DEVOPS_PAT = "<your PAT>"
 
 > The PAT is only read from the environment (`AZURE_DEVOPS_PAT`, fallback `AZDO_PAT`) and is never stored, logged, or written by the script. Each colleague uses their own PAT.
 
+#### Set the PAT permanently on Windows (optional)
+
+The easiest way to set a persistent environment variable in PowerShell is `[Environment]::SetEnvironmentVariable` with the `User` scope — it is stored in your user profile (registry `HKCU\Environment`), needs no admin rights, and every new PowerShell window picks it up automatically:
+
+```powershell
+[Environment]::SetEnvironmentVariable("AZURE_DEVOPS_PAT", "enter_your_PAT_here", "User")
+```
+
+Then open a new PowerShell window, or refresh the current one with `$env:AZURE_DEVOPS_PAT = [Environment]::GetEnvironmentVariable("AZURE_DEVOPS_PAT", "User")`. To remove it again: `[Environment]::SetEnvironmentVariable("AZURE_DEVOPS_PAT", $null, "User")`. For the current window only, `$env:AZURE_DEVOPS_PAT = "<your PAT>"` is enough. Note that the `User`-scope value is stored in plaintext in the registry — if that bothers you, keep the PAT in the Windows Credential Manager instead and load it into `$env:AZURE_DEVOPS_PAT` from your `$PROFILE`.
+
 ### macOS / Linux: `Ado-TestRunTool.sh` / `Example-Run.sh`
 
 The Bash port is feature-identical to the PowerShell version (same menu, flags, CSV columns, paging and verification). Requirements: `bash` (the macOS default 3.2 works), `curl`, `jq`.
@@ -118,6 +128,34 @@ echo 'export AZURE_DEVOPS_PAT="<your PAT>"' >> ~/.bashrc
 ## Parity between the PowerShell and Bash versions
 
 Yes — functionality is the same: identical interactive menu, identical non-interactive flags (`-RunId`/`-ListRuns`/`-SuiteId`/`-NewParentId`/`-PlanId`/`-OutputPath`/`-Force`/`-WhatIf`), identical REST calls with API version 7.1 (including the test suite parent PATCH with plan auto-detection), identical paging (pages of 1000), identical CSV columns, identical delete-then-verify-404 behavior, and identical PAT-from-environment-only handling. Only cosmetic platform differences remain: the confirmation prompt is a plain `y/N` (the PowerShell `ShouldProcess` prompt for this high-impact action also defaults to "No"), colors follow the terminal/`NO_COLOR`, and the CSV uses LF line endings instead of CRLF.
+
+## Running the tests
+
+The `tests/` directory contains a mock Azure DevOps REST endpoint and a test suite that runs both scripts against it and verifies the exact requests each action sends:
+
+- **`tests/mock_ado_server.py`** — a loopback-only mock (`127.0.0.1`, random port; it never accepts external connections) of the ADO endpoints the tool uses. It logs every request (method, path, query, headers, body) to a JSONL file and emulates run deletion (`GET`/`DELETE /runs/{id}`, results), test plans/suites (including the parent `PATCH`), and a 1000+3 paging scenario for project `bigproj`.
+- **`tests/test_ado_tool.py`** — a `unittest` suite. For every action it checks the recorded request sequence, the `api-version=7.1` query parameter, paging (`$top`/`$skip`), the `Authorization: Basic base64(":PAT")` header on every request, the suite-parent PATCH body `{"name": null, "parentSuite": {"id": <id>}}`, the CSV export, and the error paths (unknown run → 404, suite as its own parent, missing PAT, `-WhatIf` sending no DELETE/PATCH).
+
+Both scripts accept the optional environment variable `AZURE_DEVOPS_BASE_URI` to override the API base URL (default `https://dev.azure.com`) — that is how the tests point them at the mock. It has no effect on normal use.
+
+Run from the repository root (needs `python3`; the Bash tests additionally need `bash`, `curl` and `jq`; the PowerShell tests run when `pwsh` is installed and are skipped otherwise):
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Actions covered for both `Ado-TestRunTool.sh` and `Ado-TestRunTool.ps1`:
+
+| Action | Verified requests |
+|---|---|
+| List runs (`-l` / `-ListRuns`) | `GET /_apis/test/runs?api-version=7.1&$top=1000&$skip=0`, then `$skip=1000` while pages are full; CSV header and row count; timestamped default file |
+| Delete run (`-r 1234 -f` / `-RunId 1234 -Force`) | `GET /runs/1234` → `GET /runs/1234/results?api-version=7.1&$top=1000&$skip=0` → `DELETE /runs/1234` → `GET /runs/1234` (404) → `GET /runs/1234/results` (404) |
+| `-WhatIf` / `-w` | only GETs are sent; no `DELETE`/`PATCH` |
+| Unknown run (`-r 9999`) | a single GET, error mentions 404, no DELETE |
+| Move suite, plan auto-detect (`-s 87 -n 81 -f`) | `GET /_apis/testplan/plans` → `GET .../plans/10/suites/87` (404) → `GET .../plans/20/suites/87` → `PATCH .../plans/20/suites/87` with body `{"name": null, "parentSuite": {"id": 81}}` |
+| Move suite with `-P 20` / `-PlanId 20` | `GET` + `PATCH` on `.../plans/20/suites/87` directly (no plans-list call) |
+| Suite as its own parent | rejected with an error, no PATCH sent |
+| No PAT set | the script aborts with an `AZURE_DEVOPS_PAT` error before any HTTP request is made |
 
 ## Design choices
 

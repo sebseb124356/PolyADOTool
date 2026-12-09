@@ -90,6 +90,8 @@ Options:
 
 Authentication: PAT is read from the environment variable AZURE_DEVOPS_PAT
 (fallback AZDO_PAT), scope "Test (read & write)". Never stored or written.
+AZURE_DEVOPS_BASE_URI overrides the API base URL (default https://dev.azure.com),
+e.g. to test against a local mock endpoint.
 EOF
 }
 
@@ -193,8 +195,10 @@ if [[ -z "$PAT" ]]; then
 fi
 
 AUTH_HEADER=$(printf ':%s' "$PAT" | base64 | tr -d '\n')
-BASE_URI="https://dev.azure.com/${ORGANIZATION}/${PROJECT}/_apis/test"
-PLAN_URI="https://dev.azure.com/${ORGANIZATION}/${PROJECT}/_apis/testplan"
+BASE_URL="${AZURE_DEVOPS_BASE_URI:-https://dev.azure.com}"
+BASE_URL="${BASE_URL%/}"
+BASE_URI="${BASE_URL}/${ORGANIZATION}/${PROJECT}/_apis/test"
+PLAN_URI="${BASE_URL}/${ORGANIZATION}/${PROJECT}/_apis/testplan"
 
 BODY_FILE=$(mktemp)
 ERR_FILE=$(mktemp)

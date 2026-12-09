@@ -52,6 +52,8 @@
     Updating a suite's parent sends {"name": null, "parentSuite": {"id": <newParentId>}}
     to the Test Suites - Update endpoint; the plan ID in the URL is auto-detected
     from the suite ID unless -PlanId is given.
+    Set the environment variable AZURE_DEVOPS_BASE_URI to override the API base
+    URL (default https://dev.azure.com), e.g. to test against a local mock endpoint.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
@@ -94,8 +96,9 @@ if (-not $pat) {
     throw "No PAT found. Set the environment variable AZURE_DEVOPS_PAT (scope: Test read & write), e.g. `$env:AZURE_DEVOPS_PAT = '<token>'."
 }
 
-$ProjectUri = "https://dev.azure.com/$Organization/$Project/_apis/test"
-$PlanUri    = "https://dev.azure.com/$Organization/$Project/_apis/testplan"
+$BaseUri = if ($env:AZURE_DEVOPS_BASE_URI) { $env:AZURE_DEVOPS_BASE_URI.TrimEnd('/') } else { 'https://dev.azure.com' }
+$ProjectUri = "$BaseUri/$Organization/$Project/_apis/test"
+$PlanUri    = "$BaseUri/$Organization/$Project/_apis/testplan"
 $headers = @{
     Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$pat"))
 }
