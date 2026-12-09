@@ -441,7 +441,7 @@ export_runs() {
     local runs_file
     runs_file=$(mktemp)
     while true; do
-        http_request GET "${BASE_URI}/runs?api-version=${API_VERSION}&\$top=${top}&\$skip=${skip}"
+        http_request GET "${BASE_URI}/runs?api-version=${API_VERSION}&includeRunDetails=true&\$top=${top}&\$skip=${skip}"
         is_2xx || die "Azure DevOps returned HTTP ${HTTP_CODE} while listing runs. $(tr '\n' ' ' < "$BODY_FILE")"
         count=$(jq -r '.value | length' "$BODY_FILE")
         if [[ "$count" -gt 0 ]]; then

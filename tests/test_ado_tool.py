@@ -115,6 +115,7 @@ class ToolTestBase:
             self.assertEqual(self.seq(reqs), [('GET', RUNS_PATH), ('GET', IDENTITIES_PATH)])
             self.assertEqual(reqs[0]['query'].get('$top'), ['1000'])
             self.assertEqual(reqs[0]['query'].get('$skip'), ['0'])
+            self.assertEqual(reqs[0]['query'].get('includeRunDetails'), ['true'])
             self.assertEqual(reqs[1]['query'].get('id'), ['mock-user-id'])
             lines = out_csv.read_text(encoding='utf-8-sig').splitlines()
             self.assertEqual(lines[0], CSV_HEADER)

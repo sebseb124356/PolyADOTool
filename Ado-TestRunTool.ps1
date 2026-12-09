@@ -293,7 +293,7 @@ function Export-TestRuns {
     $allRuns = New-Object System.Collections.Generic.List[object]
     $skip = 0; $top = 1000
     while ($true) {
-        $page = Invoke-AdoRest -Method Get -Uri "$ProjectUri/runs?api-version=$ApiVersion&`$top=$top&`$skip=$skip"
+        $page = Invoke-AdoRest -Method Get -Uri "$ProjectUri/runs?api-version=$ApiVersion&includeRunDetails=true&`$top=$top&`$skip=$skip"
         if (-not $page.value) { break }
         $allRuns.AddRange($page.value)
         if ($page.value.Count -lt $top) { break }
