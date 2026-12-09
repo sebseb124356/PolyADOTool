@@ -48,11 +48,8 @@ def run_json(run_id):
         'passedTests': 2 if run_id == RUN_ID else 3,
         'failedTests': 1 if run_id == RUN_ID else 0,
         'webAccessUrl': f'https://dev.azure.com/mockorg/mockproj/_testManagement?runId={run_id}',
-        'startedBy': {
-            'id': 'mock-user-id',
-            'displayName': 'Jane Doe',
-            'uniqueName': 'jane.doe@example.com',
-        },
+        # The real runs-list endpoint returns a shallow identity (often only an id)
+        'startedBy': {'id': 'mock-user-id'},
     }
 
 
@@ -114,9 +111,19 @@ def make_handler(state, log_path):
             u = urlsplit(self.path)
             parts = [p for p in u.path.split('/') if p]
             q = parse_qs(u.query)
-            if len(parts) < 4 or parts[2].lower() != '_apis':
+            lowered = [p.lower() for p in parts]
+            if '_apis' not in lowered:
                 return self._send(404, {'message': f'mock: unrouted {method} {u.path}'})
-            area, rest = parts[3].lower(), parts[4:]
+            api_idx = lowered.index('_apis')
+            area, rest = parts[api_idx + 1].lower(), parts[api_idx + 2:]
+
+            if area == 'identities' and method == 'GET':
+                value = []
+                for i in q.get('id', []):
+                    if i == 'mock-user-id':
+                        value.append({'id': i, 'displayName': 'Jane Doe',
+                                      'uniqueName': 'jane.doe@example.com'})
+                return self._send(200, {'count': len(value), 'value': value})
 
             if area == 'test':
                 if rest == ['runs'] and method == 'GET':
