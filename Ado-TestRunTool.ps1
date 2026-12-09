@@ -47,6 +47,7 @@
       - Test Plans - List:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/plans?api-version=7.1
       - Test Suites - Get:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
       - Test Suites - Update:     PATCH  https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
+      - Identities - Read:        GET    https://dev.azure.com/{org}/_apis/identities?id={id}&api-version=7.1
     Run deletion removes the results server-side; there is no modern
     per-result delete API, hence the delete-run-then-verify approach.
     Updating a suite's parent sends {"name": null, "parentSuite": {"id": <newParentId>}}
@@ -304,6 +305,22 @@ function Export-TestRuns {
 
     if ($allRuns.Count -eq 0) { return }
 
+    # The runs list returns startedBy as a shallow identity (id + displayName
+    # only), so resolve uniqueName via the Identities API when it is missing.
+    $uniqueNames = @{}
+    $identityLookupFailed = $false
+    $identityIds = $allRuns | ForEach-Object { $_.startedBy.id } | Where-Object { $_ } | Select-Object -Unique
+    foreach ($iid in $identityIds) {
+        try {
+            $ident = Invoke-AdoRest -Method Get -Uri "$BaseUri/$Organization/_apis/identities?id=$iid&`?api-version=$ApiVersion"
+            $uniqueNames[[string]$iid] = $ident.value[0].uniqueName
+        }
+        catch { $identityLookupFailed = $true }
+    }
+    if ($identityLookupFailed) {
+        Write-Warning "Some startedBy identities could not be resolved; startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
+    }
+
     # CSV export with the useful columns
     $csv = $allRuns | Select-Object `
         id, name, state, outcome, planId, isAutomated,
@@ -315,7 +332,7 @@ function Export-TestRuns {
         @{n = 'failedTests'; e = { $_.failedTests } },
         @{n = 'webAccessUrl'; e = { $_.webAccessUrl } },
         @{n = 'startedBy'; e = { $_.startedBy.displayName } },
-        @{n = 'startedByUniqueName'; e = { $_.startedBy.uniqueName } }
+        @{n = 'startedByUniqueName'; e = { $u = $_.startedBy.uniqueName; if (-not $u) { $u = $uniqueNames[[string]$_.startedBy.id] }; $u } }
 
     if (-not $OutputPath) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

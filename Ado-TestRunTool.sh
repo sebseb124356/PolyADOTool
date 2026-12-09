@@ -49,6 +49,7 @@
 #       - Test Plans - List:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/plans?api-version=7.1
 #       - Test Suites - Get:        GET    https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
 #       - Test Suites - Update:     PATCH  https://dev.azure.com/{org}/{project}/_apis/testplan/Plans/{planId}/suites/{suiteId}?api-version=7.1
+#       - Identities - Read:        GET    https://dev.azure.com/{org}/_apis/identities?id={id}&api-version=7.1
 #     Run deletion removes the results server-side; there is no modern
 #     per-result delete API, hence the delete-run-then-verify approach.
 #     Updating a suite's parent sends {"name": null, "parentSuite": {"id": <newParentId>}}
@@ -90,6 +91,8 @@ Options:
 
 Authentication: PAT is read from the environment variable AZURE_DEVOPS_PAT
 (fallback AZDO_PAT), scope "Test (read & write)". Never stored or written.
+Resolving startedByUniqueName in the run list uses the Identities API and may
+need the additional "Identity (read)" scope; the export still works without it.
 AZURE_DEVOPS_BASE_URI overrides the API base URL (default https://dev.azure.com),
 e.g. to test against a local mock endpoint.
 EOF
@@ -462,17 +465,41 @@ export_runs() {
         OUTPUT_PATH="$(pwd)/testruns-$(date +%Y%m%d-%H%M%S).csv"
     fi
 
+    # The runs list returns startedBy as a shallow identity (id + displayName
+    # only), so resolve uniqueName via the Identities API when it is missing.
+    local idmap_file id uname identity_lookup_failed=0
+    idmap_file=$(mktemp)
+    : > "$idmap_file"
+    while IFS= read -r id; do
+        [[ -z "$id" ]] && continue
+        http_request GET "${BASE_URL}/${ORGANIZATION}/_apis/identities?id=${id}&api-version=${API_VERSION}"
+        if is_2xx; then
+            uname=$(jq -r '.value[0].uniqueName // ""' "$BODY_FILE")
+        else
+            uname=''
+            identity_lookup_failed=1
+        fi
+        printf '%s\t%s\n' "$id" "$uname" >> "$idmap_file"
+    done < <(jq -r '.startedBy.id? // empty | tostring' "$runs_file" | sort -u)
+    if [[ "$identity_lookup_failed" -eq 1 ]]; then
+        cecho "$YELLOW" "Warning: some startedBy identities could not be resolved (last HTTP ${HTTP_CODE}); startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
+    fi
+    local idmap_json
+    idmap_json=$(jq -Rn '[inputs | select(length > 0) | split("\t") | {key: .[0], value: .[1]}] | from_entries' "$idmap_file")
+
     {
         printf '"id","name","state","outcome","planId","isAutomated","startedDate","completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl","startedBy","startedByUniqueName"\n'
-        jq -r '
+        jq -r --argjson idmap "$idmap_json" '
             def v(x): if x == null then "" else (x | tostring) end;
             def b(x): if x == true then "True" elif x == false then "False" else "" end;
             [ v(.id), v(.name), v(.state), v(.outcome), v(.planId), b(.isAutomated),
               v(.startedDate), v(.completedDate), v(.createdDate),
               v(.totalTests), v(.passedTests), v(.failedTests), v(.webAccessUrl),
-              v(.startedBy.displayName), v(.startedBy.uniqueName) ] | @csv
+              v(.startedBy.displayName),
+              v(.startedBy.uniqueName // $idmap[(.startedBy.id | tostring)] // "") ] | @csv
         ' "$runs_file"
     } > "$OUTPUT_PATH"
+    rm -f "$idmap_file"
     cecho "$GREEN" "Saved run list to: ${OUTPUT_PATH}"
 
     echo ""
