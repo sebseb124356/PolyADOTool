@@ -48,8 +48,9 @@ def run_json(run_id):
         'passedTests': 2 if run_id == RUN_ID else 3,
         'failedTests': 1 if run_id == RUN_ID else 0,
         'webAccessUrl': f'https://dev.azure.com/mockorg/mockproj/_testManagement?runId={run_id}',
-        # The real runs-list endpoint returns a shallow identity (often only an id)
+        # The real runs-list endpoint returns shallow identities (often only an id)
         'startedBy': {'id': 'mock-user-id'},
+        'owner': {'id': 'mock-user-id'},
     }
 
 

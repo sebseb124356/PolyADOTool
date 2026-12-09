@@ -309,7 +309,7 @@ function Export-TestRuns {
     # so resolve displayName/uniqueName via the Identities API when missing.
     $identities = @{}
     $identityLookupFailed = $false
-    $identityIds = $allRuns | ForEach-Object { $_.startedBy.id } | Where-Object { $_ } | Select-Object -Unique
+    $identityIds = $allRuns | ForEach-Object { $_.startedBy.id, $_.owner.id } | Where-Object { $_ } | Select-Object -Unique
     foreach ($iid in $identityIds) {
         try {
             $ident = Invoke-AdoRest -Method Get -Uri "$BaseUri/$Organization/_apis/identities?id=$iid&`?api-version=$ApiVersion"
@@ -335,7 +335,9 @@ function Export-TestRuns {
         @{n = 'failedTests'; e = { $_.failedTests } },
         @{n = 'webAccessUrl'; e = { $_.webAccessUrl } },
         @{n = 'startedBy'; e = { $d = $_.startedBy.displayName; if (-not $d -and $identities.ContainsKey([string]$_.startedBy.id)) { $d = $identities[[string]$_.startedBy.id].displayName }; $d } },
-        @{n = 'startedByUniqueName'; e = { $u = $_.startedBy.uniqueName; if (-not $u -and $identities.ContainsKey([string]$_.startedBy.id)) { $u = $identities[[string]$_.startedBy.id].uniqueName }; $u } }
+        @{n = 'startedByUniqueName'; e = { $u = $_.startedBy.uniqueName; if (-not $u -and $identities.ContainsKey([string]$_.startedBy.id)) { $u = $identities[[string]$_.startedBy.id].uniqueName }; $u } },
+        @{n = 'owner'; e = { $d = $_.owner.displayName; if (-not $d -and $identities.ContainsKey([string]$_.owner.id)) { $d = $identities[[string]$_.owner.id].displayName }; $d } },
+        @{n = 'ownerUniqueName'; e = { $u = $_.owner.uniqueName; if (-not $u -and $identities.ContainsKey([string]$_.owner.id)) { $u = $identities[[string]$_.owner.id].uniqueName }; $u } }
 
     if (-not $OutputPath) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
