@@ -465,27 +465,26 @@ export_runs() {
         OUTPUT_PATH="$(pwd)/testruns-$(date +%Y%m%d-%H%M%S).csv"
     fi
 
-    # The runs list returns startedBy as a shallow identity (id + displayName
-    # only), so resolve uniqueName via the Identities API when it is missing.
-    local idmap_file id uname identity_lookup_failed=0
+    # The runs list returns startedBy as a shallow identity (often only an id),
+    # so resolve displayName/uniqueName via the Identities API when missing.
+    local idmap_file id identity_lookup_failed=0
     idmap_file=$(mktemp)
     : > "$idmap_file"
     while IFS= read -r id; do
         [[ -z "$id" ]] && continue
         http_request GET "${BASE_URL}/${ORGANIZATION}/_apis/identities?id=${id}&api-version=${API_VERSION}"
         if is_2xx; then
-            uname=$(jq -r '.value[0].uniqueName // ""' "$BODY_FILE")
+            jq -c --arg k "$id" '{key: $k, value: {displayName: (.value[0].displayName // ""), uniqueName: (.value[0].uniqueName // "")}}' "$BODY_FILE" >> "$idmap_file"
         else
-            uname=''
+            jq -cn --arg k "$id" '{key: $k, value: {displayName: "", uniqueName: ""}}' >> "$idmap_file"
             identity_lookup_failed=1
         fi
-        printf '%s\t%s\n' "$id" "$uname" >> "$idmap_file"
     done < <(jq -r '.startedBy.id? // empty | tostring' "$runs_file" | sort -u)
     if [[ "$identity_lookup_failed" -eq 1 ]]; then
-        cecho "$YELLOW" "Warning: some startedBy identities could not be resolved (last HTTP ${HTTP_CODE}); startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
+        cecho "$YELLOW" "Warning: some startedBy identities could not be resolved (last HTTP ${HTTP_CODE}); startedBy/startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
     fi
     local idmap_json
-    idmap_json=$(jq -Rn '[inputs | select(length > 0) | split("\t") | {key: .[0], value: .[1]}] | from_entries' "$idmap_file")
+    idmap_json=$(jq -s 'map({key: .key, value: .value}) | from_entries' "$idmap_file")
 
     {
         printf '"id","name","state","outcome","planId","isAutomated","startedDate","completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl","startedBy","startedByUniqueName"\n'
@@ -495,8 +494,8 @@ export_runs() {
             [ v(.id), v(.name), v(.state), v(.outcome), v(.planId), b(.isAutomated),
               v(.startedDate), v(.completedDate), v(.createdDate),
               v(.totalTests), v(.passedTests), v(.failedTests), v(.webAccessUrl),
-              v(.startedBy.displayName),
-              v(.startedBy.uniqueName // $idmap[(.startedBy.id | tostring)] // "") ] | @csv
+              v(.startedBy.displayName // $idmap[(.startedBy.id | tostring)].displayName // ""),
+              v(.startedBy.uniqueName // $idmap[(.startedBy.id | tostring)].uniqueName // "") ] | @csv
         ' "$runs_file"
     } > "$OUTPUT_PATH"
     rm -f "$idmap_file"
@@ -504,7 +503,7 @@ export_runs() {
 
     echo ""
     echo "Preview (latest first):"
-    jq -rs 'sort_by(.id) | reverse | .[0:10][] | "  #\(.id) \(.name) [\(.state)] - \(.startedBy.displayName // "?")"' "$runs_file"
+    jq -rs --argjson idmap "$idmap_json" 'sort_by(.id) | reverse | .[0:10][] | "  #\(.id) \(.name) [\(.state)] - \(.startedBy.displayName // $idmap[(.startedBy.id | tostring)].displayName // "?")"' "$runs_file"
     rm -f "$runs_file"
 }
 
