@@ -48,6 +48,11 @@ def run_json(run_id):
         'passedTests': 2 if run_id == RUN_ID else 3,
         'failedTests': 1 if run_id == RUN_ID else 0,
         'webAccessUrl': f'https://dev.azure.com/mockorg/mockproj/_testManagement?runId={run_id}',
+        'startedBy': {
+            'id': 'mock-user-id',
+            'displayName': 'Jane Doe',
+            'uniqueName': 'jane.doe@example.com',
+        },
     }
 
 

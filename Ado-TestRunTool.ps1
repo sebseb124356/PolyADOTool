@@ -313,7 +313,9 @@ function Export-TestRuns {
         @{n = 'totalTests'; e = { $_.totalTests } },
         @{n = 'passedTests'; e = { $_.passedTests } },
         @{n = 'failedTests'; e = { $_.failedTests } },
-        @{n = 'webAccessUrl'; e = { $_.webAccessUrl } }
+        @{n = 'webAccessUrl'; e = { $_.webAccessUrl } },
+        @{n = 'startedBy'; e = { $_.startedBy.displayName } },
+        @{n = 'startedByUniqueName'; e = { $_.startedBy.uniqueName } }
 
     if (-not $OutputPath) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -326,7 +328,7 @@ function Export-TestRuns {
     Write-Host ""
     Write-Host "Preview (latest first):"
     $csv | Sort-Object id -Descending |
-        Select-Object -First 10 @{n = 'Run'; e = { "  #$($_.id) $($_.name) [$($_.state)]" }} |
+        Select-Object -First 10 @{n = 'Run'; e = { "  #$($_.id) $($_.name) [$($_.state)] - $($_.startedBy)" }} |
         ForEach-Object { Write-Host $_.Run }
 }
 

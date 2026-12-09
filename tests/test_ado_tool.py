@@ -40,7 +40,8 @@ PLANS_PATH = f'/{ORG}/{PROJ}/_apis/testplan/plans'
 SUITE_PATH = f'{PLANS_PATH}/20/suites/87'
 
 CSV_HEADER = ('"id","name","state","outcome","planId","isAutomated","startedDate",'
-              '"completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl"')
+              '"completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl",'
+              '"startedBy","startedByUniqueName"')
 
 
 class ToolTestBase:
@@ -117,6 +118,8 @@ class ToolTestBase:
             self.assertEqual(lines[0], CSV_HEADER)
             self.assertEqual(len(lines), 3)
             self.assertIn('Nightly regression', '\n'.join(lines))
+            self.assertIn('Jane Doe', '\n'.join(lines))
+            self.assertIn('jane.doe@example.com', '\n'.join(lines))
 
     def test_list_runs_paging(self):
         with tempfile.TemporaryDirectory() as d:
