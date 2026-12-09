@@ -463,20 +463,21 @@ export_runs() {
     fi
 
     {
-        printf '"id","name","state","outcome","planId","isAutomated","startedDate","completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl"\n'
+        printf '"id","name","state","outcome","planId","isAutomated","startedDate","completedDate","createdDate","totalTests","passedTests","failedTests","webAccessUrl","startedBy","startedByUniqueName"\n'
         jq -r '
             def v(x): if x == null then "" else (x | tostring) end;
             def b(x): if x == true then "True" elif x == false then "False" else "" end;
             [ v(.id), v(.name), v(.state), v(.outcome), v(.planId), b(.isAutomated),
               v(.startedDate), v(.completedDate), v(.createdDate),
-              v(.totalTests), v(.passedTests), v(.failedTests), v(.webAccessUrl) ] | @csv
+              v(.totalTests), v(.passedTests), v(.failedTests), v(.webAccessUrl),
+              v(.startedBy.displayName), v(.startedBy.uniqueName) ] | @csv
         ' "$runs_file"
     } > "$OUTPUT_PATH"
     cecho "$GREEN" "Saved run list to: ${OUTPUT_PATH}"
 
     echo ""
     echo "Preview (latest first):"
-    jq -rs 'sort_by(.id) | reverse | .[0:10][] | "  #\(.id) \(.name) [\(.state)]"' "$runs_file"
+    jq -rs 'sort_by(.id) | reverse | .[0:10][] | "  #\(.id) \(.name) [\(.state)] - \(.startedBy.displayName // "?")"' "$runs_file"
     rm -f "$runs_file"
 }
 
