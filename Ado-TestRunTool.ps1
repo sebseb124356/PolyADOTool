@@ -305,20 +305,23 @@ function Export-TestRuns {
 
     if ($allRuns.Count -eq 0) { return }
 
-    # The runs list returns startedBy as a shallow identity (id + displayName
-    # only), so resolve uniqueName via the Identities API when it is missing.
-    $uniqueNames = @{}
+    # The runs list returns startedBy as a shallow identity (often only an id),
+    # so resolve displayName/uniqueName via the Identities API when missing.
+    $identities = @{}
     $identityLookupFailed = $false
     $identityIds = $allRuns | ForEach-Object { $_.startedBy.id } | Where-Object { $_ } | Select-Object -Unique
     foreach ($iid in $identityIds) {
         try {
             $ident = Invoke-AdoRest -Method Get -Uri "$BaseUri/$Organization/_apis/identities?id=$iid&`?api-version=$ApiVersion"
-            $uniqueNames[[string]$iid] = $ident.value[0].uniqueName
+            $identities[[string]$iid] = @{
+                displayName = $ident.value[0].displayName
+                uniqueName  = $ident.value[0].uniqueName
+            }
         }
         catch { $identityLookupFailed = $true }
     }
     if ($identityLookupFailed) {
-        Write-Warning "Some startedBy identities could not be resolved; startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
+        Write-Warning "Some startedBy identities could not be resolved; startedBy/startedByUniqueName may be empty. The PAT may need the Identity (read) scope."
     }
 
     # CSV export with the useful columns
@@ -331,8 +334,8 @@ function Export-TestRuns {
         @{n = 'passedTests'; e = { $_.passedTests } },
         @{n = 'failedTests'; e = { $_.failedTests } },
         @{n = 'webAccessUrl'; e = { $_.webAccessUrl } },
-        @{n = 'startedBy'; e = { $_.startedBy.displayName } },
-        @{n = 'startedByUniqueName'; e = { $u = $_.startedBy.uniqueName; if (-not $u) { $u = $uniqueNames[[string]$_.startedBy.id] }; $u } }
+        @{n = 'startedBy'; e = { $d = $_.startedBy.displayName; if (-not $d -and $identities.ContainsKey([string]$_.startedBy.id)) { $d = $identities[[string]$_.startedBy.id].displayName }; $d } },
+        @{n = 'startedByUniqueName'; e = { $u = $_.startedBy.uniqueName; if (-not $u -and $identities.ContainsKey([string]$_.startedBy.id)) { $u = $identities[[string]$_.startedBy.id].uniqueName }; $u } }
 
     if (-not $OutputPath) {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
