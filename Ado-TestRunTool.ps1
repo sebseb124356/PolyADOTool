@@ -343,7 +343,9 @@ function Export-TestRuns {
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $OutputPath = Join-Path (Get-Location) "testruns-$stamp.csv"
     }
-    $csv | Export-Csv -Path $OutputPath -NoTypeInformation -Encoding UTF8
+    $csvParams = @{ Path = $OutputPath; Encoding = 'UTF8' }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParams['NoTypeInformation'] = $true }
+    $csv | Export-Csv @csvParams
     Write-Host "Saved run list to: $OutputPath" -ForegroundColor Green
 
     # Short console preview
